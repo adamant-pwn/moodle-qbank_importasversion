@@ -226,7 +226,7 @@ class bulk_import extends qformat_xml {
                     if (self::parse_error() !== null) {
                         break;
                     }
-                    $xml = xmlize('<quiz>' . $outer . '</quiz>', 0, 'UTF-8', true);
+                    $xml = self::parse_xml('<quiz>' . $outer . '</quiz>');
                     foreach ($format->import_questions($xml['quiz']['#']['question']) as $question) {
                         if ($question->qtype !== 'category') {
                             $questions[] = $question;
@@ -257,6 +257,21 @@ class bulk_import extends qformat_xml {
             $errors[] = get_string('noquestionsinfile', 'question');
         }
         return $questions;
+    }
+
+    /**
+     * Parse an XML string as the XML question format does, keeping white space.
+     *
+     * Moodle 5.1 replaced xmlize() with \core\xml_parser and deprecated the function.
+     *
+     * @param string $xml
+     * @return array the xmlize() structure.
+     */
+    protected static function parse_xml(string $xml): array {
+        if (class_exists(\core\xml_parser::class)) {
+            return (new \core\xml_parser())->parse($xml, 0, 'UTF-8', true);
+        }
+        return xmlize($xml, 0, 'UTF-8', true);
     }
 
     /**
