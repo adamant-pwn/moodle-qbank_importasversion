@@ -68,6 +68,8 @@ class bulk_import extends qformat_xml {
      */
     public static function plan(context $context, string $file): stdClass {
         $plan = (object) ['errors' => [], 'rows' => []];
+        // Parsing a large file needs more memory, as in core qformat::importprocess().
+        raise_memory_limit(MEMORY_EXTRA);
         $format = self::new_format($context);
         $questions = self::read($format, $file, $plan->errors);
         if (!$questions) {
