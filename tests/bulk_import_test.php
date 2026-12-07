@@ -206,6 +206,142 @@ final class bulk_import_test extends \advanced_testcase {
         }
     }
 
+    /**
+     * The question objects that Moodle's XML format reads from a file in one piece, without category entries.
+     *
+     * @param string $file
+     * @return \stdClass[]
+     */
+    private function read_in_one_piece(string $file): array {
+        $format = new \qformat_xml();
+        $readdata = new \ReflectionMethod($format, 'readdata');
+        $readdata->setAccessible(true);
+        ob_start();
+        $questions = $format->readquestions($readdata->invoke($format, $file));
+        ob_end_clean();
+        return array_values(array_filter($questions, function ($question) {
+            return $question->qtype !== 'category';
+        }));
+    }
+
+    /**
+     * Parse a file with bulk_import::read().
+     *
+     * @param string $file
+     * @param array $errors receives the errors.
+     * @return \stdClass[]
+     */
+    private function read(string $file, ?array &$errors = []): array {
+        $read = new \ReflectionMethod(bulk_import::class, 'read');
+        $read->setAccessible(true);
+        $format = new \qformat_xml();
+        $errors = [];
+        return $read->invokeArgs(null, [$format, $file, &$errors]);
+    }
+
+    /**
+     * Remove the draft item ids, which differ between two parses of the same file.
+     *
+     * @param mixed $value
+     * @return mixed
+     */
+    private function without_itemids($value) {
+        if (is_object($value)) {
+            $value = (array) $value;
+        }
+        if (!is_array($value)) {
+            return $value;
+        }
+        $result = [];
+        foreach ($value as $key => $item) {
+            $result[$key] = preg_match('/itemid$/', (string) $key) ? null : $this->without_itemids($item);
+        }
+        return $result;
+    }
+
+    /**
+     * A Moodle XML file with category entries between true/false questions.
+     *
+     * @param string $newline
+     * @return string the file contents.
+     */
+    private function xml_with_categories(string $newline): string {
+        $question = '<question type="truefalse"><name><text>{id}</text></name>'
+            . '<questiontext format="html"><text>First line' . $newline . 'second line &amp; <![CDATA[<b>more</b>]]></text>'
+            . '</questiontext><idnumber>{id}</idnumber>'
+            . '<answer fraction="100" format="moodle_auto_format"><text>true</text><feedback><text></text></feedback></answer>'
+            . '<answer fraction="0" format="moodle_auto_format"><text>false</text><feedback><text></text></feedback></answer>'
+            . '</question>' . $newline;
+        $category = '<question type="category"><category><text>$course$/top/{id}</text></category>'
+            . '<info format="html"><text></text></info><idnumber></idnumber></question>' . $newline;
+        return '<?xml version="1.0" encoding="UTF-8"?>' . $newline . '<quiz>' . $newline
+            . str_replace('{id}', 'A', $category) . str_replace('{id}', 'one', $question)
+            . str_replace('{id}', 'B', $category) . str_replace('{id}', 'two', $question)
+            . str_replace('{id}', 'three', $question) . '</quiz>' . $newline;
+    }
+
+    public function test_questions_are_read_as_from_the_whole_file(): void {
+        $variants = [
+            'LF' => $this->xml_with_categories("\n"),
+            'CRLF' => $this->xml_with_categories("\r\n"),
+            'CR only' => $this->xml_with_categories("\r"),
+            'BOM' => "\xEF\xBB\xBF" . $this->xml_with_categories("\n"),
+            'BOM and CR only' => "\xEF\xBB\xBF" . $this->xml_with_categories("\r"),
+        ];
+        foreach ($variants as $name => $xml) {
+            $file = make_request_directory() . '/import.xml';
+            file_put_contents($file, $xml);
+            $questions = $this->read($file, $errors);
+            $this->assertSame([], $errors, $name);
+            $this->assertSame(['one', 'two', 'three'], array_column($questions, 'idnumber'), $name);
+            $this->assertEquals($this->without_itemids($this->read_in_one_piece($file)), $this->without_itemids($questions), $name);
+        }
+        // Category entries do not count as questions.
+        $plan = bulk_import::plan($this->context, $file);
+        $this->assertSame([1, 2, 3], array_column($plan->rows, 'index'));
+    }
+
+    public function test_a_malformed_file_imports_nothing(): void {
+        $one = $this->create(0, 'one');
+        $valid = file_get_contents($this->file(['one' => 'A', 'two' => 'B']));
+        $files = [
+            'error after a valid question' => str_replace('</question></quiz>', '</quiz>', $valid),
+            'truncated' => substr($valid, 0, strrpos($valid, '<question')) . '<question type="truefalse"><name>',
+            'not XML' => 'This is not XML.',
+        ];
+        // The text before the details of Moodle's "Error parsing XML: ..." message.
+        $details = ['errorstring' => '', 'errorline' => 0, 'errorchar' => 0];
+        $parseerror = strtok(get_string('errorparsingxml', 'error', $details), ':');
+        foreach ($files as $name => $xml) {
+            $file = make_request_directory() . '/import.xml';
+            file_put_contents($file, $xml);
+            $result = bulk_import::import($this->context, $file, false, false);
+            $this->assertCount(1, $result->errors, $name);
+            $this->assertStringContainsString($parseerror, $result->errors[0], $name);
+            $this->assertSame([], $result->rows, $name);
+            $this->assertSame(0, $result->imported, $name);
+            $this->assertEquals(1, $this->latest($one)->version, $name);
+        }
+    }
+
+    public function test_a_file_without_questions_is_reported(): void {
+        $files = [
+            'empty' => '',
+            'only white space' => " \n",
+            'only a BOM' => "\xEF\xBB\xBF",
+            'no questions' => '<?xml version="1.0"?><quiz></quiz>',
+            'only categories' => '<quiz><question type="category"><category><text>A</text></category></question></quiz>',
+            'another root element' => '<other><question type="truefalse"></question></other>',
+        ];
+        foreach ($files as $name => $xml) {
+            $file = make_request_directory() . '/import.xml';
+            file_put_contents($file, $xml);
+            $plan = bulk_import::plan($this->context, $file);
+            $this->assertSame([get_string('noquestionsinfile', 'question')], $plan->errors, $name);
+            $this->assertSame([], $plan->rows, $name);
+        }
+    }
+
     public function test_an_invalid_file_is_reported(): void {
         $file = make_request_directory() . '/import.xml';
         file_put_contents($file, 'This is not XML.');

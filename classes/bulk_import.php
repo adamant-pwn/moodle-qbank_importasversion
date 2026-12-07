@@ -18,13 +18,17 @@ namespace qbank_importasversion;
 
 use context;
 use core_php_time_limit;
+use core_text;
 use qformat_xml;
 use stdClass;
+use xml_format_exception;
+use XMLReader;
 
 defined('MOODLE_INTERNAL') || die();
 
 require_once($CFG->dirroot . '/question/format/xml/format.php');
 require_once($CFG->libdir . '/questionlib.php');
+require_once($CFG->libdir . '/xmlize.php');
 
 /**
  * Import a Moodle XML file with many questions as new versions of existing questions.
@@ -68,8 +72,6 @@ class bulk_import extends qformat_xml {
      */
     public static function plan(context $context, string $file): stdClass {
         $plan = (object) ['errors' => [], 'rows' => []];
-        // Parsing a large file needs more memory, as in core qformat::importprocess().
-        raise_memory_limit(MEMORY_EXTRA);
         $format = self::new_format($context);
         $questions = self::read($format, $file, $plan->errors);
         if (!$questions) {
@@ -179,31 +181,96 @@ class bulk_import extends qformat_xml {
     /**
      * Parse the questions in a file, skipping category entries.
      *
+     * The file is read one question at a time, so memory grows with the parsed questions
+     * rather than with the parse tree of the whole file.
+     *
      * @param qformat_xml $format
      * @param string $file
      * @param string[] $errors receives a message when the file cannot be used.
      * @return stdClass[] the questions.
      */
     protected static function read(qformat_xml $format, string $file, array &$errors): array {
-        $lines = $format->readdata($file);
-        if (!$lines) {
+        $data = is_readable($file) ? file_get_contents($file) : false;
+        if ($data === false) {
             $errors[] = get_string('cannotread', 'question');
             return [];
         }
-        ob_start(); // The XML format prints parse errors as HTML.
-        $questions = $format->readquestions($lines) ?: [];
+        // The same clean-up as qformat_default::readdata(): drop a UTF-8 BOM, and join a file with only CR line breaks.
+        $data = core_text::trim_utf8_bom($data);
+        if (strpos($data, "\n") === false) {
+            $data = str_replace("\r", '', $data);
+        }
+        if (trim($data) === '') {
+            $errors[] = get_string('noquestionsinfile', 'question');
+            return [];
+        }
+
+        $questions = [];
+        $reader = new XMLReader();
+        $useinternal = libxml_use_internal_errors(true);
+        libxml_clear_errors();
+        ob_start(); // The XML format prints import errors as HTML.
+        try {
+            // PARSEHUGE keeps parity with xmlize(), which has no size limit for one text node.
+            $reader->XML($data, null, LIBXML_NONET | LIBXML_PARSEHUGE);
+            $more = $reader->read();
+            $root = null;
+            while ($more) {
+                $element = $reader->nodeType === XMLReader::ELEMENT;
+                if ($element && $reader->depth === 0) {
+                    $root = $reader->name;
+                }
+                // Like readquestions(), take only the question elements directly inside <quiz>.
+                if ($element && $reader->depth === 1 && $root === 'quiz' && $reader->name === 'question') {
+                    $outer = $reader->readOuterXml();
+                    if (self::parse_error() !== null) {
+                        break;
+                    }
+                    $xml = xmlize('<quiz>' . $outer . '</quiz>', 0, 'UTF-8', true);
+                    foreach ($format->import_questions($xml['quiz']['#']['question']) as $question) {
+                        if ($question->qtype !== 'category') {
+                            $questions[] = $question;
+                        }
+                    }
+                    $more = $reader->next();
+                } else {
+                    $more = $reader->read();
+                }
+            }
+            $error = self::parse_error();
+            if ($error !== null) {
+                $format->error($error->getMessage(), '');
+            }
+        } catch (xml_format_exception $e) {
+            $format->error($e->getMessage(), '');
+        } finally {
+            $reader->close();
+            libxml_clear_errors();
+            libxml_use_internal_errors($useinternal);
+        }
         $output = trim(strip_tags(ob_get_clean()));
         if ($output !== '') {
             $errors[] = $output;
             return [];
         }
-        $questions = array_values(array_filter($questions, function ($question) {
-            return $question->qtype !== 'category';
-        }));
         if (!$questions) {
             $errors[] = get_string('noquestionsinfile', 'question');
         }
         return $questions;
+    }
+
+    /**
+     * The first XML error that libxml has collected, in the form xmlize() reports it.
+     *
+     * @return xml_format_exception|null
+     */
+    protected static function parse_error(): ?xml_format_exception {
+        foreach (libxml_get_errors() as $error) {
+            if ($error->level >= LIBXML_ERR_ERROR) {
+                return new xml_format_exception(trim($error->message), $error->line, $error->column);
+            }
+        }
+        return null;
     }
 
     /**
