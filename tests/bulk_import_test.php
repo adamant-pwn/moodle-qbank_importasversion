@@ -231,7 +231,7 @@ final class bulk_import_test extends \advanced_testcase {
      * @param array $errors receives the errors.
      * @return \stdClass[]
      */
-    private function read(string $file, ?array &$errors = []): array {
+    private function read(string $file, array &$errors): array {
         $read = new \ReflectionMethod(bulk_import::class, 'read');
         $read->setAccessible(true);
         $format = new \qformat_xml();
@@ -291,6 +291,7 @@ final class bulk_import_test extends \advanced_testcase {
         foreach ($variants as $name => $xml) {
             $file = make_request_directory() . '/import.xml';
             file_put_contents($file, $xml);
+            $errors = [];
             $questions = $this->read($file, $errors);
             $this->assertSame([], $errors, $name);
             $this->assertSame(['one', 'two', 'three'], array_column($questions, 'idnumber'), $name);
