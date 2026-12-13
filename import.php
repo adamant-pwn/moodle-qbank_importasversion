@@ -84,20 +84,11 @@ if ($importform->is_cancelled()) {
     redirect($returnurl);
 }
 
-// Handle to form being submitted.
-if ($fromform = $importform->get_data()) {
+if ($fromform = $importform->get_import_data()) {
     $fromform->format = 'xml';
-    $mergetags = isset($fromform->mergetagsbutton);
-
-    // File checks out ok.
-    $fileisgood = false;
-
-    // Work out if this is an uploaded file.
-    // Or one from the filesarea.
-    $realfilename = $importform->get_new_filename('newfile');
-    $importfile = make_request_directory() . "/{$realfilename}";
-    if (!$result = $importform->save_file('newfile', $importfile, true)) {
-        throw new moodle_exception('uploadproblem');
+    $importfile = make_request_directory() . '/question.xml';
+    if (!$fromform->file->copy_content_to($importfile)) {
+        throw new moodle_exception('uploadproblem', 'moodle', '', $fromform->file->get_filename());
     }
 
     $formatfile = $CFG->dirroot . '/question/format/' . $fromform->format . '/format.php';
@@ -120,8 +111,8 @@ if ($fromform = $importform->get_data()) {
         $qformat,
         $question,
         $importfile,
-        $mergetags,
-        !empty($fromform->force),
+        $fromform->mergetags,
+        $fromform->force,
         true // Retained warnings from this form are explicitly imported as Draft.
     );
 

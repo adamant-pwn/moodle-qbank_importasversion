@@ -41,3 +41,4 @@ $string['questionimportedwithwarnings'] = 'New version of question \'{$a->name}\
 $string['questionimportfailed'] = 'Question import failed for \'{$a->name}\'. {$a->error}';
 $string['toomanyquestionsinfile'] = 'Your file did not contain exactly one question!';
 $string['unknownerror'] = 'There was an error saving the question.';
+$string['uploadchanged'] = 'The selected file changed. Choose the XML file again before importing.';

@@ -42,6 +42,9 @@ require_once($CFG->dirroot . '/question/format/xml/format.php');
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 class import_form extends moodleform {
+    /** @var stdClass|null The XML file and options selected during validation. */
+    private ?stdClass $validatedimport = null;
+
     #[\Override]
     protected function definition() {
         $mform = $this->_form;
@@ -122,6 +125,12 @@ class import_form extends moodleform {
         $fileerrors = $qformat->validate_file($file);
         if ($fileerrors) {
             $errors['newfile'] = $fileerrors;
+        } else {
+            $this->validatedimport = (object) [
+                'file' => $file,
+                'mergetags' => isset($data['mergetagsbutton']),
+                'force' => !empty($data['force']),
+            ];
         }
 
         return $errors;
@@ -132,5 +141,31 @@ class import_form extends moodleform {
         $errors = parent::validation($data, $files);
         $errors = $this->validate_uploaded_file($data, $errors);
         return $errors;
+    }
+
+    /**
+     * Return the validated file and import options together.
+     *
+     * Calling get_data() would export the picker again. If another tab is uploading a file
+     * to the same draft, the picker can keep that upload and discard the file we checked.
+     *
+     * @return stdClass|null The file, mergetags and force options, or null if the form needs attention.
+     */
+    public function get_import_data(): ?stdClass {
+        if (!$this->is_submitted() || $this->is_cancelled() || !$this->is_validated()) {
+            return null;
+        }
+
+        $file = $this->validatedimport->file;
+        $current = get_file_storage()->get_file_by_hash($file->get_pathnamehash());
+        if (
+            !$current ||
+            (int)$current->get_id() !== (int)$file->get_id() ||
+            $current->get_contenthash() !== $file->get_contenthash()
+        ) {
+            $this->_form->setElementError('newfile', get_string('uploadchanged', 'qbank_importasversion'));
+            return null;
+        }
+        return $this->validatedimport;
     }
 }
