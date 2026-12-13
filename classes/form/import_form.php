@@ -26,10 +26,12 @@ namespace qbank_importasversion\form;
 
 defined('MOODLE_INTERNAL') || die();
 
+use file_storage;
 use moodle_exception;
 use moodleform;
 use qformat_xml;
 use stdClass;
+use stored_file;
 
 require_once($CFG->libdir . '/formslib.php');
 require_once($CFG->dirroot . '/question/format.php');
@@ -42,6 +44,9 @@ require_once($CFG->dirroot . '/question/format/xml/format.php');
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 class import_form extends moodleform {
+    /** @var stored_file|null XML selected when the form was validated. */
+    private ?stored_file $validatedfile = null;
+
     #[\Override]
     protected function definition() {
         $mform = $this->_form;
@@ -122,6 +127,8 @@ class import_form extends moodleform {
         $fileerrors = $qformat->validate_file($file);
         if ($fileerrors) {
             $errors['newfile'] = $fileerrors;
+        } else {
+            $this->validatedfile = $file;
         }
 
         return $errors;
@@ -132,5 +139,33 @@ class import_form extends moodleform {
         $errors = parent::validation($data, $files);
         $errors = $this->validate_uploaded_file($data, $errors);
         return $errors;
+    }
+
+    /**
+     * Release the XML after a successful import, unless the selection has changed.
+     */
+    public function release_upload(): void {
+        $upload = $this->validatedfile;
+        if (!$upload) {
+            return;
+        }
+
+        // A second tab can upload another file to this draft while Moodle imports the first.
+        $contextid = $upload->get_contextid();
+        $draftid = $upload->get_itemid();
+        $files = get_file_storage()->get_area_files($contextid, 'user', 'draft', $draftid);
+        $current = $files[$upload->get_pathnamehash()] ?? null;
+        $dirhash = file_storage::get_pathname_hash($contextid, 'user', 'draft', $draftid, '/', '.');
+        if (
+            count($files) !== 2 || !isset($files[$dirhash]) || !$current ||
+            $current->get_id() !== $upload->get_id() ||
+            $current->get_contenthash() !== $upload->get_contenthash()
+        ) {
+            return;
+        }
+
+        // Delete only the two records we checked. A fresh lookup could include a later upload.
+        $files[$dirhash]->delete();
+        $current->delete();
     }
 }

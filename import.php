@@ -137,7 +137,10 @@ if ($fromform = $importform->get_data()) {
             ['name' => format_string($question->name),
             'error' => format_string($result->error)]
         ), null, \core\output\notification::NOTIFY_ERROR);
-    } else if (!empty($result->notice)) {
+    }
+
+    $importform->release_upload();
+    if (!empty($result->notice)) {
         redirect($returnurl, get_string(
             'questionimportedwithwarnings',
             'qbank_importasversion',
